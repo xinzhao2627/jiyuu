@@ -194,3 +194,71 @@ export async function updateBlockGroup(): Promise<void> {
 			.executeTakeFirst();
 	}
 }
+
+export function resolveUsageLimitConfig(
+	incoming: UsageLimitData_Config,
+	existing: UsageLimitData_Config | null,
+	isLocked: boolean,
+): UsageLimitData_Config {
+	const val = Number(incoming.usage_reset_value);
+	const mode = incoming.usage_reset_value_mode;
+	const period = incoming.usage_reset_type;
+
+	if (
+		!Number.isInteger(val) ||
+		val < 1 ||
+		!["minute", "hour"].includes(mode) ||
+		!["h", "d", "w"].includes(period)
+	) {
+		throw "Invalid usage limit configuration";
+	}
+
+	const newSeconds = mode === "hour" ? val * 3600 : val * 60;
+	if (
+		(period === "h" && newSeconds > 3600) ||
+		(period === "d" && newSeconds > 86400) ||
+		(period === "w" && newSeconds > 604800)
+	) {
+		throw "Usage limit cannot exceed the chosen reset interval";
+	}
+
+	let pause_until = 0;
+	let timeLeft = newSeconds;
+	let lastUpdatedDate = new Date().toISOString();
+
+	if (existing) {
+		pause_until = Math.max(existing.pause_until || 0, pause_until);
+
+		if (isLocked) {
+			const oldLimitSeconds =
+				existing.usage_reset_value_mode === "hour"
+					? existing.usage_reset_value * 3600
+					: existing.usage_reset_value * 60;
+			const periodRank: Record<"h" | "d" | "w", number> = {
+				h: 1,
+				d: 2,
+				w: 3,
+			};
+
+			if (newSeconds > oldLimitSeconds) {
+				throw "Cannot increase usage limit while group is locked";
+			}
+			if (periodRank[period] < periodRank[existing.usage_reset_type]) {
+				throw "Cannot shorten reset cycle while group is locked";
+			}
+
+			timeLeft = Math.min(existing.usage_time_left, newSeconds);
+			lastUpdatedDate = existing.last_updated_date || lastUpdatedDate;
+		}
+	}
+
+	return {
+		config_type: "usageLimit",
+		usage_reset_value: val,
+		usage_reset_value_mode: mode,
+		usage_reset_type: period,
+		usage_time_left: timeLeft,
+		last_updated_date: lastUpdatedDate,
+		pause_until: pause_until,
+	};
+}

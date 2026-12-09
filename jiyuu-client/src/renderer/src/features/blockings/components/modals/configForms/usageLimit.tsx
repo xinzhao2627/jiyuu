@@ -36,6 +36,45 @@ const PRESETS = [
 	{ label: "2h", val: 2, mode: "hour" as const },
 ];
 
+const PERIOD_RANK: Record<"h" | "d" | "w", number> = {
+	h: 1,
+	d: 2,
+	w: 3,
+};
+
+const toSeconds = (val: number, mode: "minute" | "hour"): number =>
+	mode === "hour" ? val * 3600 : val * 60;
+
+const getLockedUsageLimit = (
+	selectedBlockGroup: BlockGroup_Full | null,
+): UsageLimitData_Config | null => {
+	if (
+		!selectedBlockGroup?.restriction_type ||
+		!selectedBlockGroup?.configs_json
+	) {
+		return null;
+	}
+	try {
+		const cj = JSON.parse(`[${selectedBlockGroup.configs_json}]`) as {
+			config_type: string;
+			config_data: string;
+		}[];
+		for (const c of cj) {
+			const cd = JSON.parse(c.config_data) as
+				| UsageLimitData_Config
+				| Password_Config
+				| RestrictTimer_Config
+				| RandomText_Config;
+			if (cd.config_type === "usageLimit") {
+				return cd;
+			}
+		}
+	} catch (e) {
+		console.error(e);
+	}
+	return null;
+};
+
 const usageSubmit = (
 	fv: FieldValues,
 	handleClose: () => void,
@@ -49,18 +88,17 @@ const usageSubmit = (
 
 		if (
 			!(
-				!Number.isNaN(val) &&
-				val > 0 &&
+				Number.isInteger(val) &&
+				val >= 1 &&
 				["minute", "hour"].includes(mode) &&
 				["d", "w", "h"].includes(period)
 			)
 		) {
-			toast.error("Please enter a valid time value");
+			toast.error("Please enter a whole number of at least 1");
 			return;
 		}
 
-		const rawVal =
-			mode === "minute" ? val * 60 : mode === "hour" ? val * 60 * 60 : val;
+		const rawVal = toSeconds(val, mode as "minute" | "hour");
 		if (
 			(period === "d" && rawVal > 86400) ||
 			(period === "w" && rawVal > 604800) ||
@@ -68,6 +106,25 @@ const usageSubmit = (
 		) {
 			toast.error("Usage limit cannot exceed the chosen reset interval");
 			return;
+		}
+
+		const lockedLimit = getLockedUsageLimit(selectedBlockGroup);
+		if (lockedLimit) {
+			const maxSeconds = toSeconds(
+				lockedLimit.usage_reset_value,
+				lockedLimit.usage_reset_value_mode,
+			);
+			if (rawVal > maxSeconds) {
+				toast.error("Cannot increase usage limit while group is locked");
+				return;
+			}
+			if (
+				PERIOD_RANK[period as "h" | "d" | "w"] <
+				PERIOD_RANK[lockedLimit.usage_reset_type]
+			) {
+				toast.error("Cannot shorten reset cycle while group is locked");
+				return;
+			}
 		}
 
 		quickSendForms(
@@ -83,36 +140,6 @@ const usageSubmit = (
 	} catch (error) {
 		toast.error(error instanceof Error ? error.message : String(error));
 	}
-};
-
-const canSelectHours = (
-	selectedBlockGroup: BlockGroup_Full | null,
-): boolean => {
-	if (selectedBlockGroup?.configs_json) {
-		try {
-			const cj = JSON.parse(`[${selectedBlockGroup?.configs_json}]`) as {
-				config_type: string;
-				config_data: string;
-			}[];
-			for (const c of cj) {
-				const cd = JSON.parse(c.config_data) as
-					| UsageLimitData_Config
-					| Password_Config
-					| RestrictTimer_Config
-					| RandomText_Config;
-				if (
-					Boolean(selectedBlockGroup?.restriction_type) &&
-					cd.config_type === "usageLimit" &&
-					cd.usage_reset_value_mode === "minute"
-				) {
-					return false;
-				}
-			}
-		} catch (e) {
-			console.error(e);
-		}
-	}
-	return true;
 };
 
 export function UsageLimitForm({ formVal }: FormInterface): React.JSX.Element {
@@ -139,7 +166,15 @@ export function UsageLimitForm({ formVal }: FormInterface): React.JSX.Element {
 	};
 
 	const hasExistingLimit = Boolean(blockGroup.selectedBlockGroup?.usage_label);
-	const hoursAllowed = canSelectHours(blockGroup.selectedBlockGroup);
+	const lockedLimit = getLockedUsageLimit(blockGroup.selectedBlockGroup);
+	const maxLockedSeconds = lockedLimit
+		? toSeconds(
+				lockedLimit.usage_reset_value,
+				lockedLimit.usage_reset_value_mode,
+			)
+		: null;
+	const hoursAllowed =
+		maxLockedSeconds === null || maxLockedSeconds >= 3600;
 
 	// Watch values for live summary display
 	const currentVal = watch(
@@ -155,15 +190,28 @@ export function UsageLimitForm({ formVal }: FormInterface): React.JSX.Element {
 		config.usage.resetPeriod || "d",
 	);
 
+	const maxForCurrentMode =
+		maxLockedSeconds !== null
+			? Math.floor(
+					maxLockedSeconds / (currentMode === "hour" ? 3600 : 60),
+				)
+			: undefined;
+
 	const handlePresetClick = (val: number, mode: "minute" | "hour"): void => {
-		if (mode === "hour" && !hoursAllowed) return;
+		if (maxLockedSeconds !== null && toSeconds(val, mode) > maxLockedSeconds) {
+			return;
+		}
 		setValue("usageValue", val);
 		setValue("timeValueMode", mode);
 	};
 
 	const handleStep = (delta: number): void => {
-		const val = Math.max(1, (Number(currentVal) || 0) + delta);
-		setValue("usageValue", val);
+		const next = Math.max(1, Math.floor((Number(currentVal) || 0) + delta));
+		const clamped =
+			maxForCurrentMode !== undefined && maxForCurrentMode >= 1
+				? Math.min(next, maxForCurrentMode)
+				: next;
+		setValue("usageValue", clamped);
 	};
 
 	const periodName =
@@ -232,7 +280,9 @@ export function UsageLimitForm({ formVal }: FormInterface): React.JSX.Element {
 					{PRESETS.map((p) => {
 						const isSelected =
 							Number(currentVal) === p.val && currentMode === p.mode;
-						const isDisabled = p.mode === "hour" && !hoursAllowed;
+						const isDisabled =
+							maxLockedSeconds !== null &&
+							toSeconds(p.val, p.mode) > maxLockedSeconds;
 						return (
 							<Button
 								key={p.label}
@@ -284,6 +334,11 @@ export function UsageLimitForm({ formVal }: FormInterface): React.JSX.Element {
 							fullWidth
 							inputProps={{
 								min: 1,
+								step: 1,
+								...(maxForCurrentMode !== undefined &&
+									maxForCurrentMode >= 1 && {
+										max: maxForCurrentMode,
+									}),
 								style: {
 									textAlign: "center",
 									fontWeight: 600,
@@ -298,6 +353,10 @@ export function UsageLimitForm({ formVal }: FormInterface): React.JSX.Element {
 						<IconButton
 							size="small"
 							onClick={() => handleStep(5)}
+							disabled={
+								maxForCurrentMode !== undefined &&
+								Number(currentVal) >= maxForCurrentMode
+							}
 							sx={{ color: "text.secondary" }}
 						>
 							<AddIcon fontSize="small" />
@@ -311,6 +370,18 @@ export function UsageLimitForm({ formVal }: FormInterface): React.JSX.Element {
 						render={({ field }) => (
 							<Select
 								{...field}
+								onChange={(e) => {
+									const nextMode = e.target.value as "minute" | "hour";
+									field.onChange(e);
+									if (maxLockedSeconds !== null) {
+										const nextMax = Math.floor(
+											maxLockedSeconds / (nextMode === "hour" ? 3600 : 60),
+										);
+										if (nextMax >= 1 && Number(currentVal) > nextMax) {
+											setValue("usageValue", nextMax);
+										}
+									}
+								}}
 								size="small"
 								sx={{
 									minWidth: 110,
@@ -319,7 +390,11 @@ export function UsageLimitForm({ formVal }: FormInterface): React.JSX.Element {
 								}}
 							>
 								<MenuItem value="minute">minutes</MenuItem>
-								{hoursAllowed && <MenuItem value="hour">hours</MenuItem>}
+								{(hoursAllowed || currentMode === "hour") && (
+									<MenuItem value="hour" disabled={!hoursAllowed}>
+										hours
+									</MenuItem>
+								)}
 							</Select>
 						)}
 					/>
@@ -349,9 +424,33 @@ export function UsageLimitForm({ formVal }: FormInterface): React.JSX.Element {
 								},
 							}}
 						>
-							<ToggleButton value="h">Reset hourly</ToggleButton>
-							<ToggleButton value="d">Reset daily</ToggleButton>
-							<ToggleButton value="w">Reset weekly</ToggleButton>
+							<ToggleButton
+								value="h"
+								disabled={Boolean(
+									lockedLimit &&
+										PERIOD_RANK.h < PERIOD_RANK[lockedLimit.usage_reset_type],
+								)}
+							>
+								Reset hourly
+							</ToggleButton>
+							<ToggleButton
+								value="d"
+								disabled={Boolean(
+									lockedLimit &&
+										PERIOD_RANK.d < PERIOD_RANK[lockedLimit.usage_reset_type],
+								)}
+							>
+								Reset daily
+							</ToggleButton>
+							<ToggleButton
+								value="w"
+								disabled={Boolean(
+									lockedLimit &&
+										PERIOD_RANK.w < PERIOD_RANK[lockedLimit.usage_reset_type],
+								)}
+							>
+								Reset weekly
+							</ToggleButton>
 						</ToggleButtonGroup>
 					)}
 				/>

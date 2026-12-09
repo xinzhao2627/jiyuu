@@ -35,6 +35,7 @@ import {
 import { db, initDb, startAppDb } from "./database/initializations";
 import {
 	blockGroupDelete,
+	resolveUsageLimitConfig,
 	setBlockGroup,
 	updateBlockGroup,
 } from "./methods/functionsBlockGroup";
@@ -1002,33 +1003,31 @@ if (!gotTheLock) {
 					};
 					if (!(id && config_data)) throw "invalid post input...";
 					if (config_data.config_type === "usageLimit") {
+						const bg = await db
+							?.selectFrom("block_group")
+							.select("restriction_type")
+							.where("id", "=", id)
+							.executeTakeFirst();
+						if (!bg) throw `Block group with ID ${id} not found`;
+
 						const r = await db
 							?.selectFrom("block_group_config")
 							.select("config_data")
 							.where("block_group_id", "=", id)
 							.where("config_type", "=", "usageLimit")
 							.executeTakeFirst();
-						let pause_until = 0;
 
-						// if theres an existing pause, keep it
-						if (r && r.config_data) {
-							const old_cd = JSON.parse(r.config_data) as UsageLimitData_Config;
-							pause_until = Math.max(old_cd.pause_until || 0, pause_until);
-						}
+						const existing =
+							r && r.config_data
+								? (JSON.parse(r.config_data) as UsageLimitData_Config)
+								: null;
 
-						const timeLeft =
-							config_data.usage_reset_value_mode === "minute"
-								? config_data.usage_reset_value * 60
-								: config_data.usage_reset_value_mode === "hour"
-									? config_data.usage_reset_value * 3600
-									: config_data.usage_reset_value;
-						// update the config table with the followin data
-						json_object = JSON.stringify({
-							...config_data,
-							usage_time_left: timeLeft,
-							last_updated_date: new Date().toISOString(),
-							pause_until: pause_until,
-						});
+						const resolved = resolveUsageLimitConfig(
+							config_data,
+							existing,
+							Boolean(bg.restriction_type),
+						);
+						json_object = JSON.stringify(resolved);
 					} else if (config_data.config_type === "password") {
 						json_object = JSON.stringify(config_data);
 					} else if (config_data.config_type === "restrictTimer") {
