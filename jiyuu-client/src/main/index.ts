@@ -1002,6 +1002,7 @@ if (!gotTheLock) {
 							| RandomText_Config;
 					};
 					if (!(id && config_data)) throw "invalid post input...";
+					let resolvedUsageLimit: UsageLimitData_Config | null = null;
 					if (config_data.config_type === "usageLimit") {
 						const bg = await db
 							?.selectFrom("block_group")
@@ -1027,6 +1028,7 @@ if (!gotTheLock) {
 							existing,
 							Boolean(bg.restriction_type),
 						);
+						resolvedUsageLimit = resolved;
 						json_object = JSON.stringify(resolved);
 					} else if (config_data.config_type === "password") {
 						json_object = JSON.stringify(config_data);
@@ -1065,6 +1067,16 @@ if (!gotTheLock) {
 						await db
 							?.updateTable("block_group")
 							.set({ restriction_type: config_data.config_type })
+							.where("id", "=", id)
+							.executeTakeFirst();
+					} else if (
+						resolvedUsageLimit &&
+						resolvedUsageLimit.usage_time_left <= 0 &&
+						resolvedUsageLimit.pause_until <= 0
+					) {
+						await db
+							?.updateTable("block_group")
+							.set({ is_activated: 1 })
 							.where("id", "=", id)
 							.executeTakeFirst();
 					}
