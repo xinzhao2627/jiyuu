@@ -247,7 +247,11 @@ export function resolveUsageLimitConfig(
 				throw "Cannot shorten reset cycle while group is locked";
 			}
 
-			timeLeft = Math.min(existing.usage_time_left, newSeconds);
+			const existingTimeLeft = Number.isFinite(existing.usage_time_left)
+				? existing.usage_time_left
+				: 0;
+			const consumed = Math.max(0, oldLimitSeconds - existingTimeLeft);
+			timeLeft = Math.max(0, newSeconds - consumed);
 			lastUpdatedDate = existing.last_updated_date || lastUpdatedDate;
 		}
 	}
